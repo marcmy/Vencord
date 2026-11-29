@@ -16,7 +16,8 @@ import { copyWithToast } from "@utils/discord";
 import { Margins } from "@utils/margins";
 import definePlugin, { OptionType } from "@utils/types";
 import { Channel, Message } from "@vencord/discord-types";
-import { ChannelStore, Constants, GuildRoleStore, Menu, Modal, openModal, React, RestAPI, Select, showToast, SnowflakeUtils, TextArea, TextInput, UserStore, useState } from "@webpack/common";
+import { MessageType } from "@vencord/discord-types/enums";
+import { ChannelStore, Constants, GuildRoleStore, Menu, MessageStore, Modal, openModal, React, ReferencedMessageStore, RestAPI, Select, showToast, SnowflakeUtils, TextArea, TextInput, UserStore, useState } from "@webpack/common";
 import type { ReactElement } from "react";
 
 type CopyDirection = "up" | "down";
@@ -45,6 +46,11 @@ const settings = definePluginSettings({
     includeTimestamps: {
         type: OptionType.BOOLEAN,
         description: "Include timestamps in copied conversation text",
+        default: true
+    },
+    includeReplies: {
+        type: OptionType.BOOLEAN,
+        description: "Include reply context in copied conversation text",
         default: true
     },
     includeAttachments: {
@@ -192,31 +198,69 @@ function formatMessageBody(message: any, channelId: string) {
     return parts.filter(Boolean).join("\n");
 }
 
-function formatCompactMessage(message: any, channelId: string) {
+function formatReplyContext(message: any, channelId: string, messagesById: Map<string, any>) {
+    if (!settings.store.includeReplies || message.type !== MessageType.REPLY) return "";
+
+    const reference = message.message_reference ?? message.messageReference;
+    const referenceId = reference?.message_id;
+    const referenceChannelId = reference?.channel_id ?? channelId;
+    const embedded = message.referenced_message ?? message.referencedMessage;
+
+    if (message.referenced_message === null || message.referencedMessage === null) {
+        return "↳ Replying to [deleted message]";
+    }
+
+    const cached = referenceId
+        ? ReferencedMessageStore?.getMessage(referenceChannelId, referenceId)
+        : undefined;
+    const target = embedded
+        ?? (referenceChannelId === channelId && referenceId ? messagesById.get(referenceId) : undefined)
+        ?? cached?.message
+        ?? (referenceId ? MessageStore?.getMessage(referenceChannelId, referenceId) : undefined);
+
+    if (!target) {
+        const status = cached?.state === 2 ? "deleted message" : "message unavailable";
+        return `↳ Replying to [${status}${referenceId ? `: ${referenceId}` : ""}]`;
+    }
+
+    const author = getAuthorName(target);
+    const timestamp = settings.store.includeTimestamps ? ` — ${getTimestamp(target)}` : "";
+    const body = formatMessageBody(target, referenceChannelId) || "[No text content]";
+    const quote = body.split("\n").map(line => `> ${line}`).join("\n");
+    return `↳ Replying to ${author}${timestamp}:\n${quote}`;
+}
+
+function formatCompactMessage(message: any, channelId: string, messagesById: Map<string, any>) {
     const author = getAuthorName(message);
     const body = formatMessageBody(message, channelId);
     const prefix = settings.store.includeTimestamps
         ? `[${getTimestamp(message)}]${author}: `
         : `${author}: `;
 
+    const reply = formatReplyContext(message, channelId, messagesById);
+    if (reply) return [prefix.trim(), reply, body].filter(Boolean).join("\n");
     return body ? prefix + body : prefix.trim();
 }
 
 function formatConversation(messages: any[], channelId: string) {
+    const messagesById = new Map(messages.map(message => [message.id, message]));
     if (MessageDisplayCompact.getSetting()) {
-        return messages.map(message => formatCompactMessage(message, channelId)).join("\n");
+        return messages.map(message => formatCompactMessage(message, channelId, messagesById)).join("\n");
     }
 
     const lines: string[] = [];
     let lastAuthorId: string | undefined;
     let lastMinute = -1;
+    let previousWasReply = false;
 
     for (const message of messages) {
         const authorId = message.author?.id;
         const minute = Math.floor(getTimestampMs(message) / 60000);
         const body = formatMessageBody(message, channelId);
 
-        if (authorId !== lastAuthorId || minute !== lastMinute) {
+        const reply = formatReplyContext(message, channelId, messagesById);
+
+        if (authorId !== lastAuthorId || minute !== lastMinute || reply || previousWasReply) {
             const header = settings.store.includeTimestamps
                 ? `${getAuthorName(message)} — ${getTimestamp(message)}`
                 : getAuthorName(message);
@@ -226,7 +270,9 @@ function formatConversation(messages: any[], channelId: string) {
             lastMinute = minute;
         }
 
+        if (reply) lines.push(reply);
         if (body) lines.push(body);
+        previousWasReply = Boolean(reply);
     }
 
     return lines.join("\n");
