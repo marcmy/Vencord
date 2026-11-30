@@ -159,100 +159,100 @@ jobs:
               if: steps.merge.outputs.ready == 'true'
               shell: bash
               env:
-                GH_TOKEN: ${{ github.token }}
+                  GH_TOKEN: ${{ github.token }}
               run: |
-                set -euo pipefail
-                python3 -I - <<'PY'
-                import hashlib
-                import io
-                import os
-                from pathlib import Path, PurePosixPath
-                import re
-                import subprocess
-                import sys
-                import tarfile
-                import tempfile
-                import urllib.request
-                import zipfile
+                  set -euo pipefail
+                  python3 -I - <<'PY'
+                  import hashlib
+                  import io
+                  import os
+                  from pathlib import Path, PurePosixPath
+                  import re
+                  import subprocess
+                  import sys
+                  import tarfile
+                  import tempfile
+                  import urllib.request
+                  import zipfile
 
-                def git(*args):
-                    return subprocess.check_output(["git", *args])
+                  def git(*args):
+                      return subprocess.check_output(["git", *args])
 
-                candidate = git("rev-parse", "HEAD").decode("ascii").strip()
-                if not re.fullmatch(r"[0-9a-f]{40}", candidate):
-                    raise SystemExit("Expected an exact commit SHA")
-                windows = sys.platform == "win32"
-                asset, digest, executable = (
-                    ("zizmor-x86_64-pc-windows-msvc.zip",
-                     "4de30371c8a3b483aecbcf0dec1fd6a2b6aae65051ca226b4f6527baac6a8c7a", "zizmor.exe")
-                    if windows else
-                    ("zizmor-x86_64-unknown-linux-gnu.tar.gz",
-                     "d185f726bdaf92df78273217dfdd24ebcd6b0ef48cf3ce776ff5762b6e138c99", "zizmor")
-                )
-                with tempfile.TemporaryDirectory(prefix="zizmor-sync-", dir=os.environ["RUNNER_TEMP"]) as tmp:
-                    root = Path(tmp)
-                    source = root / "source"
-                    source.mkdir()
-                    entries = git("ls-tree", "-r", "-z", "--full-tree", candidate)
-                    workflows = 0
-                    seen = set()
-                    for entry in entries.split(b"\0"):
-                        if not entry:
-                            continue
-                        metadata, raw = entry.split(b"\t", 1)
-                        mode, kind, oid = metadata.decode("ascii").split()
-                        path = os.fsdecode(raw)
-                        if path in (".github", ".github/workflows"):
-                            raise SystemExit("Unexpected non-directory workflow path")
-                        workflow = re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", path)
-                        action = re.search(r"(^|/)action\.ya?ml$", path)
-                        dependabot = re.fullmatch(r"\.github/dependabot\.ya?ml", path)
-                        if not (workflow or action or dependabot):
-                            continue
-                        parts = PurePosixPath(path).parts
-                        if (mode not in ("100644", "100755") or kind != "blob"
-                                or path.startswith("/") or "\\" in path or ":" in path
-                                or any(p in ("", ".", "..") or p.rstrip(" .") != p for p in parts)
-                                or path.casefold() in seen):
-                            raise SystemExit("Unexpected or ambiguous audit input")
-                        seen.add(path.casefold())
-                        target = source.joinpath(*parts)
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        with target.open("xb") as stream:
-                            stream.write(git("cat-file", "blob", oid))
-                        workflows += bool(workflow)
-                    if not workflows:
-                        raise SystemExit("Candidate contains no workflow files")
-                    url = "https://github.com/zizmorcore/zizmor/releases/download/v1.31.1/" + asset
-                    with urllib.request.urlopen(url, timeout=120) as response:
-                        archive = response.read(64 * 1024 * 1024 + 1)
-                    if len(archive) > 64 * 1024 * 1024 or hashlib.sha256(archive).hexdigest() != digest:
-                        raise SystemExit("Scanner archive SHA-256 mismatch")
-                    # Extract only the reviewed executable, never archive paths.
-                    if windows:
-                        with zipfile.ZipFile(io.BytesIO(archive)) as z:
-                            names = [n for n in z.namelist() if n.rsplit("/", 1)[-1] == executable]
-                            if len(names) != 1:
-                                raise SystemExit("Unexpected scanner archive contents")
-                            binary = z.read(names[0])
-                    else:
-                        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as t:
-                            member = t.getmember(executable)
-                            if not member.isfile():
-                                raise SystemExit("Unexpected scanner archive member")
-                            binary = t.extractfile(member).read()
-                    scanner = root / executable
-                    scanner.write_bytes(binary)
-                    scanner.chmod(0o700)
-                    subprocess.run([str(scanner), "--no-config", "--no-ignores", "--strict-collection",
-                                    "--min-severity", "medium", "--min-confidence", "high",
-                                    "--no-progress", str(source)], check=True, cwd=root)
-                    if git("rev-parse", "HEAD").decode("ascii").strip() != candidate:
-                        raise SystemExit("Candidate changed during security audit")
-                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                    output.write("sha=" + candidate + "\n")
-                print("Security audit passed for " + candidate)
-                PY
+                  candidate = git("rev-parse", "HEAD").decode("ascii").strip()
+                  if not re.fullmatch(r"[0-9a-f]{40}", candidate):
+                      raise SystemExit("Expected an exact commit SHA")
+                  windows = sys.platform == "win32"
+                  asset, digest, executable = (
+                      ("zizmor-x86_64-pc-windows-msvc.zip",
+                       "4de30371c8a3b483aecbcf0dec1fd6a2b6aae65051ca226b4f6527baac6a8c7a", "zizmor.exe")
+                      if windows else
+                      ("zizmor-x86_64-unknown-linux-gnu.tar.gz",
+                       "d185f726bdaf92df78273217dfdd24ebcd6b0ef48cf3ce776ff5762b6e138c99", "zizmor")
+                  )
+                  with tempfile.TemporaryDirectory(prefix="zizmor-sync-", dir=os.environ["RUNNER_TEMP"]) as tmp:
+                      root = Path(tmp)
+                      source = root / "source"
+                      source.mkdir()
+                      entries = git("ls-tree", "-r", "-z", "--full-tree", candidate)
+                      workflows = 0
+                      seen = set()
+                      for entry in entries.split(b"\0"):
+                          if not entry:
+                              continue
+                          metadata, raw = entry.split(b"\t", 1)
+                          mode, kind, oid = metadata.decode("ascii").split()
+                          path = os.fsdecode(raw)
+                          if path in (".github", ".github/workflows"):
+                              raise SystemExit("Unexpected non-directory workflow path")
+                          workflow = re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", path)
+                          action = re.search(r"(^|/)action\.ya?ml$", path)
+                          dependabot = re.fullmatch(r"\.github/dependabot\.ya?ml", path)
+                          if not (workflow or action or dependabot):
+                              continue
+                          parts = PurePosixPath(path).parts
+                          if (mode not in ("100644", "100755") or kind != "blob"
+                                  or path.startswith("/") or "\\" in path or ":" in path
+                                  or any(p in ("", ".", "..") or p.rstrip(" .") != p for p in parts)
+                                  or path.casefold() in seen):
+                              raise SystemExit("Unexpected or ambiguous audit input")
+                          seen.add(path.casefold())
+                          target = source.joinpath(*parts)
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          with target.open("xb") as stream:
+                              stream.write(git("cat-file", "blob", oid))
+                          workflows += bool(workflow)
+                      if not workflows:
+                          raise SystemExit("Candidate contains no workflow files")
+                      url = "https://github.com/zizmorcore/zizmor/releases/download/v1.31.1/" + asset
+                      with urllib.request.urlopen(url, timeout=120) as response:
+                          archive = response.read(64 * 1024 * 1024 + 1)
+                      if len(archive) > 64 * 1024 * 1024 or hashlib.sha256(archive).hexdigest() != digest:
+                          raise SystemExit("Scanner archive SHA-256 mismatch")
+                      # Extract only the reviewed executable, never archive paths.
+                      if windows:
+                          with zipfile.ZipFile(io.BytesIO(archive)) as z:
+                              names = [n for n in z.namelist() if n.rsplit("/", 1)[-1] == executable]
+                              if len(names) != 1:
+                                  raise SystemExit("Unexpected scanner archive contents")
+                              binary = z.read(names[0])
+                      else:
+                          with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as t:
+                              member = t.getmember(executable)
+                              if not member.isfile():
+                                  raise SystemExit("Unexpected scanner archive member")
+                              binary = t.extractfile(member).read()
+                      scanner = root / executable
+                      scanner.write_bytes(binary)
+                      scanner.chmod(0o700)
+                      subprocess.run([str(scanner), "--no-config", "--no-ignores", "--strict-collection",
+                                      "--min-severity", "medium", "--min-confidence", "high",
+                                      "--no-progress", str(source)], check=True, cwd=root)
+                      if git("rev-parse", "HEAD").decode("ascii").strip() != candidate:
+                          raise SystemExit("Candidate changed during security audit")
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                      output.write("sha=" + candidate + "\n")
+                  print("Security audit passed for " + candidate)
+                  PY
 
             - name: Set up pnpm
               if: steps.merge.outputs.ready == 'true'
@@ -300,7 +300,7 @@ jobs:
               if: steps.merge.outputs.ready == 'true' && steps.existing.outputs.number == ''
               shell: bash
               env:
-                AUDITED_SHA: ${{ steps.security-audit.outputs.sha }}
+                  AUDITED_SHA: ${{ steps.security-audit.outputs.sha }}
               run: |
 
             - name: Open or update blocked sync pull request
