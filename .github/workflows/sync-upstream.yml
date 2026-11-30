@@ -1,8 +1,6 @@
 name: Sync upstream
 
 on:
-    schedule:
-        - cron: "17 2,5,8,11,14,17,20,23 * * *"
     workflow_dispatch:
 
 permissions: {}
@@ -12,13 +10,13 @@ concurrency:
     cancel-in-progress: false
 
 env:
-    FORK_BRANCH: custom-plugins
-    REVIEW_BRANCH: sync/upstream-main
+    FORK_BRANCH: maintenance/sync-pilot-base
+    REVIEW_BRANCH: maintenance/sync-pilot-review
 
 jobs:
     sync-labels:
         name: Sync upstream labels
-        if: github.repository == 'marcmy/Vencord'
+        if: false
         runs-on: ubuntu-latest
         timeout-minutes: 5
         permissions:
@@ -54,7 +52,7 @@ jobs:
             - name: Check out custom branch
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  ref: custom-plugins
+                  ref: maintenance/sync-pilot-base
                   fetch-depth: 0
                   # GITHUB_TOKEN cannot push upstream changes to .github/workflows
                   token: ${{ secrets.SYNC_TOKEN }}
@@ -82,17 +80,17 @@ jobs:
             - name: Fetch upstream
               if: steps.pending.outputs.exists != 'true'
               run: |
-                  git remote add upstream https://github.com/Vendicated/Vencord.git
-                  git fetch --prune upstream main
+                  git remote add upstream https://github.com/marcmy/Vencord.git
+                  git fetch --prune upstream maintenance/sync-pilot-upstream
 
             - name: Check for upstream changes
               if: steps.pending.outputs.exists != 'true'
               id: upstream
               shell: bash
               run: |
-                  if git merge-base --is-ancestor upstream/main HEAD; then
+                  if git merge-base --is-ancestor upstream/maintenance/sync-pilot-upstream HEAD; then
                       echo "changed=false" >> "$GITHUB_OUTPUT"
-                      echo "custom-plugins already contains upstream/main."
+                      echo "custom-plugins already contains upstream/maintenance/sync-pilot-upstream."
                   else
                       echo "changed=true" >> "$GITHUB_OUTPUT"
                       echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -105,10 +103,10 @@ jobs:
                   GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
                   GH_REPO: ${{ github.repository }}
               run: |
-                  pr="$(gh pr list --head upstream-sync --base custom-plugins --state open --json number --jq '.[0].number // empty')"
+                  pr="$(gh pr list --head upstream-sync --base maintenance/sync-pilot-base --state open --json number --jq '.[0].number // empty')"
                   echo "number=$pr" >> "$GITHUB_OUTPUT"
 
-            - name: Merge upstream/main
+            - name: Merge upstream/maintenance/sync-pilot-upstream
               id: merge
               if: steps.upstream.outputs.changed == 'true'
               shell: bash
@@ -116,7 +114,7 @@ jobs:
                   git config user.name "github-actions[bot]"
                   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-                  if git merge --no-ff --no-edit upstream/main; then
+                  if git merge --no-ff --no-edit upstream/maintenance/sync-pilot-upstream; then
                       echo "ready=true" >> "$GITHUB_OUTPUT"
                       exit 0
                   fi
@@ -143,11 +141,11 @@ jobs:
                       done
 
                       if [[ -s "$RUNNER_TEMP/conflicts.txt" ]]; then
-                          # The PR head is upstream/main itself, so GitHub's "Resolve conflicts" editor can merge custom-plugins into it.
+                          # The PR head is upstream/maintenance/sync-pilot-upstream itself, so GitHub's "Resolve conflicts" editor can merge custom-plugins into it.
                           # Files without text conflicts are first set to their custom-plugins version so they merge cleanly.
                           base="$(git rev-parse HEAD)"
                           git merge --abort
-                          git checkout -q --detach upstream/main
+                          git checkout -q --detach upstream/maintenance/sync-pilot-upstream
                           for file in .github/pull_request_template.md pnpm-lock.yaml $(cat "$RUNNER_TEMP/deleted.txt"); do
                               printf '%s\n' "${conflicts[@]}" | grep -qxF "$file" || continue
                               if git cat-file -e "$base:$file" 2>/dev/null; then
@@ -331,89 +329,9 @@ jobs:
                   published="$(gh pr view "$REVIEW_BRANCH" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)"
                   [[ "$published" == "$AUDITED_SHA" ]]
 
-            - name: Open or update blocked sync pull request
-              if: ${{ !cancelled() && steps.pending.outputs.exists != 'true' && steps.security-audit.outcome != 'failure' && steps.publish.outcome != 'failure' && steps.upstream.outputs.changed == 'true' && (failure() || steps.merge.outputs.ready == 'false' || steps.existing.outputs.number != '') }}
-              shell: bash
-              env:
-                  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
-                  # Otherwise gh targets the "upstream" remote (Vendicated/Vencord)
-                  GH_REPO: ${{ github.repository }}
-                  MERGE_READY: ${{ steps.merge.outputs.ready }}
-                  BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
-                  SYNC_FAILED: ${{ job.status == 'failure' }}
-                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-              run: |
-                  set -euo pipefail
-                  branch=upstream-sync
-                  upstream_sha="$(git rev-parse upstream/main)"
-                  pr="$(gh pr list --head "$branch" --base custom-plugins --state open --json number --jq '.[0].number // empty')"
-
-                  # A failed merge may leave an uncommitted index; use the upstream tip in that case.
-                  if [[ -z "$MERGE_READY" ]]; then
-                      git merge --abort 2>/dev/null || true
-                      git checkout --detach upstream/main
-                  fi
-                  # Preserve trusted CI even on the conflict-review branch.
-                  [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-                  git restore --source="$BASE_SHA" --staged --worktree -- .github/workflows
-                  if ! git diff --cached --quiet -- .github/workflows; then
-                      git commit -m "chore(sync): preserve fork workflow tree"
-                  fi
-                  git diff --quiet "$BASE_SHA" HEAD -- .github/workflows
-                  old=""
-                  if git fetch origin "$branch" 2>/dev/null; then
-                      old="$(git rev-parse FETCH_HEAD)"
-                      # Only replace the branch while it holds nothing but bot commits
-                      authors="$(git log --format=%an FETCH_HEAD --not upstream/main origin/custom-plugins | sort -u)"
-                      if [[ -n "$pr" && -n "$authors" && "$authors" != "github-actions[bot]" ]]; then
-                          echo "::notice::$branch has resolution commits; leaving it untouched until the PR is merged."
-                          echo "Existing sync PR #$pr has manual commits; preserved. See $RUN_URL." >> "$GITHUB_STEP_SUMMARY"
-                          exit 0
-                      fi
-                  fi
-                  # Do not replace a concurrent human or bot update.
-                  if [[ "$(git rev-parse HEAD)" != "$old" ]]; then
-                      git push --force-with-lease="refs/heads/$branch:$old" origin "HEAD:refs/heads/$branch"
-                  fi
-
-                  {
-                      echo "Automatic sync of \`Vendicated/Vencord@main\` (\`${upstream_sha:0:7}\`) into \`custom-plugins\` requires review."
-                      echo
-                      if [[ "$SYNC_FAILED" == true ]]; then
-                          echo "The automated synchronization failed. Inspect [the workflow run]($RUN_URL) before merging."
-                      elif [[ "$MERGE_READY" == false ]]; then
-                          echo "The upstream merge has conflicts."
-                      else
-                          echo "Validation passed; an existing sync PR is awaiting review."
-                      fi
-                      echo
-                      if [[ -s "$RUNNER_TEMP/conflicts.txt" ]]; then
-                          echo "### Resolve these conflicts"
-                          sed 's/.*/- `&`/' "$RUNNER_TEMP/conflicts.txt"
-                          echo
-                          echo "Click **Resolve conflicts** at the bottom of this page, pick the right code in each file, then **Mark as resolved** and **Commit merge**. That commits the merge to \`$branch\`."
-                          echo
-                      fi
-                      if [[ -s "$RUNNER_TEMP/deleted.txt" ]]; then
-                          echo "### Deleted on one side, changed on the other"
-                          echo "GitHub's editor can't resolve these, so the surviving version was kept. Check whether each should still exist:"
-                          sed 's/.*/- `&`/' "$RUNNER_TEMP/deleted.txt"
-                          echo
-                      fi
-                      echo "### What happens next"
-                      echo "- After the merge commit, the **Sync conflicts** check regenerates \`pnpm-lock.yaml\` and commits it here."
-                      echo "- When the checks pass, merge with **Create a merge commit**. Squash or rebase drops the upstream history, and the next sync would conflict again."
-                  } > "$RUNNER_TEMP/body.md"
-
-                  if [[ -z "$pr" ]]; then
-                      flags=()
-                      if [[ "$SYNC_FAILED" == true ]]; then flags+=(--draft); fi
-                      gh pr create --head "$branch" --base custom-plugins \
-                          --title "Resolve upstream sync blockers" \
-                          --body-file "$RUNNER_TEMP/body.md" "${flags[@]}"
-                  else
-                      gh pr edit "$pr" --body-file "$RUNNER_TEMP/body.md"
-                  fi
+            - name: Reject fixture conflicts
+              if: failure() || steps.merge.outputs.ready == 'false'
+              run: exit 1
 
             - name: Report synchronization failure
               if: ${{ failure() }}
