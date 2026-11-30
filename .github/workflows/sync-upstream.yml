@@ -173,12 +173,23 @@ jobs:
                       exit 1
                   fi
 
+            - name: Preserve fork-owned workflows
+              if: steps.merge.outputs.ready == 'true'
+              shell: bash
+              env:
+                  BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
+              run: |
+                  git restore --source="$BASE_SHA" --staged --worktree -- .github/workflows
+                  if ! git diff --cached --quiet -- .github/workflows; then
+                      git commit -m "chore(sync): preserve fork workflows" -- .github/workflows
+                  fi
+
             - name: Push sync
               id: publish
               if: steps.merge.outputs.ready == 'true' && steps.existing.outputs.number == ''
               run: |
-                git push origin HEAD:custom-plugins
-                echo "published_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+                  git push origin HEAD:custom-plugins
+                  echo "published_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
             - name: Open or update blocked sync pull request
               if: ${{ !cancelled() && steps.upstream.outputs.changed == 'true' && (failure() || steps.merge.outputs.ready == 'false' || steps.existing.outputs.number != '') }}
