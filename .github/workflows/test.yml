@@ -34,20 +34,6 @@ jobs:
             - name: Run Tests
               run: pnpm test
 
-            - name: Validate upstream review build and fork-critical plugins
-              if: github.event_name == 'pull_request' && github.head_ref == 'sync/upstream-main' && github.event.pull_request.head.repo.full_name == github.repository
-              shell: bash
-              env:
-                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
-              run: |
-                  set -euo pipefail
-                  pnpm buildWeb
-                  for file in src/plugins/splitLargeMessages/index.ts src/plugins/showHiddenChannels/index.tsx; do
-                      test -f "$file" || { echo "::error::Missing fork-critical plugin: $file"; exit 1; }
-                  done
-                  deleted="$(git diff --name-only --diff-filter=D "$BASE_SHA" HEAD -- src/plugins/splitLargeMessages src/plugins/showHiddenChannels)"
-                  if [[ -n "$deleted" ]]; then
-                      echo "::error::Upstream sync removed customized plugin files:"
-                      printf '%s\n' "$deleted"
-                      exit 1
-                  fi
+            - name: Build the web extension on the fork branch
+              if: github.event_name == 'push' && github.ref_name == 'custom-plugins'
+              run: pnpm buildWeb

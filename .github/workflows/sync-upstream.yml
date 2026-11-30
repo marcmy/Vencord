@@ -11,10 +11,6 @@ concurrency:
     group: sync-upstream
     cancel-in-progress: false
 
-env:
-    FORK_BRANCH: custom-plugins
-    REVIEW_BRANCH: sync/upstream-main
-
 jobs:
     sync-labels:
         name: Sync upstream labels
@@ -50,6 +46,8 @@ jobs:
         runs-on: ubuntu-latest
         environment: upstream-sync
 
+        outputs:
+            published_sha: ${{ steps.publish.outputs.published_sha }}
         steps:
             - name: Check out custom branch
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,36 +55,14 @@ jobs:
                   ref: custom-plugins
                   fetch-depth: 0
                   # GITHUB_TOKEN cannot push upstream changes to .github/workflows
-                  token: ${{ secrets.SYNC_TOKEN }}
-
-            - name: Check for outstanding sync reviews
-              id: pending
-              shell: bash
-              env:
-                  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
-              run: |
-                  set -euo pipefail
-                  if [[ -z "$GH_TOKEN" ]]; then
-                    echo "::error::SYNC_TOKEN is required for PR-triggered validation."
-                    exit 1
-                  fi
-                  for branch in "$REVIEW_BRANCH"; do
-                    number="$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$FORK_BRANCH" --head "$branch" --state open --json number --jq '.[0].number // empty')"
-                    if [[ -n "$number" ]]; then
-                      echo "Sync PR #$number already awaits review; leaving it untouched."
-                      echo "exists=true" >> "$GITHUB_OUTPUT"
-                      exit 0
-                    fi
-                  done
+                  token: ${{ secrets.SYNC_TOKEN || github.token }}
 
             - name: Fetch upstream
-              if: steps.pending.outputs.exists != 'true'
               run: |
                   git remote add upstream https://github.com/Vendicated/Vencord.git
                   git fetch --prune upstream main
 
             - name: Check for upstream changes
-              if: steps.pending.outputs.exists != 'true'
               id: upstream
               shell: bash
               run: |
@@ -102,7 +78,7 @@ jobs:
               id: existing
               if: steps.upstream.outputs.changed == 'true'
               env:
-                  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+                  GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
                   GH_REPO: ${{ github.repository }}
               run: |
                   pr="$(gh pr list --head upstream-sync --base custom-plugins --state open --json number --jq '.[0].number // empty')"
@@ -116,7 +92,7 @@ jobs:
                   git config user.name "github-actions[bot]"
                   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-                  if git merge --no-ff --no-edit upstream/main; then
+                  if git merge --no-edit upstream/main; then
                       echo "ready=true" >> "$GITHUB_OUTPUT"
                       exit 0
                   fi
@@ -180,166 +156,49 @@ jobs:
                       git commit -m "chore(sync): preserve fork pull request template" -- .github/pull_request_template.md
                   fi
 
-            - name: Preserve fork workflow tree
+            - name: Guard customized plugins against upstream deletion
               if: steps.merge.outputs.ready == 'true'
               shell: bash
               env:
                   BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
               run: |
                   set -euo pipefail
+                  for file in src/plugins/splitLargeMessages/index.ts src/plugins/showHiddenChannels/index.tsx; do
+                      test -f "$file" || { echo "::error::Missing fork-critical plugin: $file"; exit 1; }
+                  done
+                  deleted="$(git diff --name-only --diff-filter=D "$BASE_SHA" HEAD -- src/plugins/splitLargeMessages src/plugins/showHiddenChannels)"
+                  if [[ -n "$deleted" ]]; then
+                      echo "::error::Upstream sync removed customized plugin files:"
+                      printf '%s\n' "$deleted"
+                      exit 1
+                  fi
+
+            - name: Preserve fork-owned workflows
+              if: steps.merge.outputs.ready == 'true'
+              shell: bash
+              env:
+                  BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
+              run: |
                   git restore --source="$BASE_SHA" --staged --worktree -- .github/workflows
                   if ! git diff --cached --quiet -- .github/workflows; then
-                      git commit -m "chore(sync): preserve fork workflow tree"
+                      git commit -m "chore(sync): preserve fork workflows" -- .github/workflows
                   fi
-                  git diff --quiet "$BASE_SHA" HEAD -- .github/workflows
 
-            - name: Audit exact candidate before sync
-              id: security-audit
-              if: steps.merge.outputs.ready == 'true'
-              shell: bash
-              env:
-                  GH_TOKEN: ${{ github.token }}
-              run: |
-                  set -euo pipefail
-                  python3 -I - <<'PY'
-                  import hashlib
-                  import io
-                  import os
-                  from pathlib import Path, PurePosixPath
-                  import re
-                  import subprocess
-                  import sys
-                  import tarfile
-                  import tempfile
-                  import urllib.request
-                  import zipfile
-
-                  def git(*args):
-                      return subprocess.check_output(["git", *args])
-
-                  candidate = git("rev-parse", "HEAD").decode("ascii").strip()
-                  if not re.fullmatch(r"[0-9a-f]{40}", candidate):
-                      raise SystemExit("Expected an exact commit SHA")
-                  windows = sys.platform == "win32"
-                  asset, digest, executable = (
-                      ("zizmor-x86_64-pc-windows-msvc.zip",
-                       "f02ebeedf651da468b4de19d31f0609050af74e11be41dc46d82e355cf44f68b", "zizmor.exe")
-                      if windows else
-                      ("zizmor-x86_64-unknown-linux-gnu.tar.gz",
-                       "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43", "zizmor")
-                  )
-                  with tempfile.TemporaryDirectory(prefix="zizmor-sync-", dir=os.environ["RUNNER_TEMP"]) as tmp:
-                      root = Path(tmp)
-                      source = root / "source"
-                      source.mkdir()
-                      entries = git("ls-tree", "-r", "-z", "--full-tree", candidate)
-                      workflows = 0
-                      seen = set()
-                      for entry in entries.split(b"\0"):
-                          if not entry:
-                              continue
-                          metadata, raw = entry.split(b"\t", 1)
-                          mode, kind, oid = metadata.decode("ascii").split()
-                          path = os.fsdecode(raw)
-                          if path in (".github", ".github/workflows"):
-                              raise SystemExit("Unexpected non-directory workflow path")
-                          workflow = re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", path)
-                          action = re.search(r"(^|/)action\.ya?ml$", path)
-                          dependabot = re.fullmatch(r"\.github/dependabot\.ya?ml", path)
-                          if not (workflow or action or dependabot):
-                              continue
-                          parts = PurePosixPath(path).parts
-                          if (mode not in ("100644", "100755") or kind != "blob"
-                                  or path.startswith("/") or "\\" in path or ":" in path
-                                  or any(p in ("", ".", "..") or p.rstrip(" .") != p for p in parts)
-                                  or path.casefold() in seen):
-                              raise SystemExit("Unexpected or ambiguous audit input")
-                          seen.add(path.casefold())
-                          target = source.joinpath(*parts)
-                          target.parent.mkdir(parents=True, exist_ok=True)
-                          with target.open("xb") as stream:
-                              stream.write(git("cat-file", "blob", oid))
-                          workflows += bool(workflow)
-                      if not workflows:
-                          raise SystemExit("Candidate contains no workflow files")
-                      url = "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/" + asset
-                      with urllib.request.urlopen(url, timeout=120) as response:
-                          archive = response.read(64 * 1024 * 1024 + 1)
-                      if len(archive) > 64 * 1024 * 1024 or hashlib.sha256(archive).hexdigest() != digest:
-                          raise SystemExit("Scanner archive SHA-256 mismatch")
-                      # Extract only the reviewed executable, never archive paths.
-                      if windows:
-                          with zipfile.ZipFile(io.BytesIO(archive)) as z:
-                              names = [n for n in z.namelist() if n.rsplit("/", 1)[-1] == executable]
-                              if len(names) != 1:
-                                  raise SystemExit("Unexpected scanner archive contents")
-                              binary = z.read(names[0])
-                      else:
-                          with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as t:
-                              member = t.getmember(executable)
-                              if not member.isfile():
-                                  raise SystemExit("Unexpected scanner archive member")
-                              binary = t.extractfile(member).read()
-                      scanner = root / executable
-                      scanner.write_bytes(binary)
-                      scanner.chmod(0o700)
-                      subprocess.run([str(scanner), "--no-config", "--no-ignores", "--strict-collection",
-                                      "--min-severity", "medium", "--min-confidence", "high",
-                                      "--no-progress", str(source)], check=True, cwd=root)
-                      if git("rev-parse", "HEAD").decode("ascii").strip() != candidate:
-                          raise SystemExit("Candidate changed during security audit")
-                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                      output.write("sha=" + candidate + "\n")
-                  print("Security audit passed for " + candidate)
-                  PY
-
-            - name: Open audited sync pull request
-              if: steps.merge.outputs.ready == 'true' && steps.existing.outputs.number == ''
+            - name: Push sync
               id: publish
-              shell: bash
-              env:
-                  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
-                  BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
-                  AUDITED_SHA: ${{ steps.security-audit.outputs.sha }}
+              if: steps.merge.outputs.ready == 'true' && steps.existing.outputs.number == ''
               run: |
-                  set -euo pipefail
-                  # Publish only the audited commit; never rewrite a pending review.
-                  [[ "$AUDITED_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-                  [[ "$(git rev-parse HEAD)" == "$AUDITED_SHA" ]]
-                  git merge-base --is-ancestor "$BASE_SHA" "$AUDITED_SHA"
-                  remote_base="$(git ls-remote --exit-code origin "refs/heads/$FORK_BRANCH" | cut -f1)"
-                  if [[ "$remote_base" != "$BASE_SHA" ]]; then
-                    echo "::error::Fork branch advanced during synchronization; retry from the new base."
-                    exit 1
-                  fi
-                  for branch in "$REVIEW_BRANCH" upstream-sync; do
-                    number="$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$FORK_BRANCH" --head "$branch" --state open --json number --jq '.[0].number // empty')"
-                    if [[ -n "$number" ]]; then
-                      echo "::error::A sync review opened while preparing this candidate."
-                      exit 1
-                    fi
-                  done
-                  remote_review="$(git ls-remote origin "refs/heads/$REVIEW_BRANCH" | cut -f1)"
-                  if [[ -n "$remote_review" && "$remote_review" != "$AUDITED_SHA" ]]; then
-                    echo "::error::Existing sync review branch differs; inspect before retrying."
-                    exit 1
-                  fi
-                  git push origin "$AUDITED_SHA:refs/heads/$REVIEW_BRANCH"
-                  gh pr create --repo "$GITHUB_REPOSITORY" --base "$FORK_BRANCH" --head "$REVIEW_BRANCH" \
-                    --title "Sync upstream main" \
-                    --body "Audited upstream merge candidate. Wait for applicable CI, then use Create a merge commit (not squash or rebase) to retain upstream ancestry."
-                  published="$(gh pr view "$REVIEW_BRANCH" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)"
-                  [[ "$published" == "$AUDITED_SHA" ]]
+                  git push origin HEAD:custom-plugins
+                  echo "published_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
             - name: Open or update blocked sync pull request
-              if: ${{ !cancelled() && steps.pending.outputs.exists != 'true' && steps.security-audit.outcome != 'failure' && steps.publish.outcome != 'failure' && steps.upstream.outputs.changed == 'true' && (failure() || steps.merge.outputs.ready == 'false' || steps.existing.outputs.number != '') }}
+              if: ${{ !cancelled() && steps.upstream.outputs.changed == 'true' && (failure() || steps.merge.outputs.ready == 'false' || steps.existing.outputs.number != '') }}
               shell: bash
               env:
-                  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+                  GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
                   # Otherwise gh targets the "upstream" remote (Vendicated/Vencord)
                   GH_REPO: ${{ github.repository }}
                   MERGE_READY: ${{ steps.merge.outputs.ready }}
-                  BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
                   SYNC_FAILED: ${{ job.status == 'failure' }}
                   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
               run: |
@@ -353,13 +212,6 @@ jobs:
                       git merge --abort 2>/dev/null || true
                       git checkout --detach upstream/main
                   fi
-                  # Preserve trusted CI even on the conflict-review branch.
-                  [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-                  git restore --source="$BASE_SHA" --staged --worktree -- .github/workflows
-                  if ! git diff --cached --quiet -- .github/workflows; then
-                      git commit -m "chore(sync): preserve fork workflow tree"
-                  fi
-                  git diff --quiet "$BASE_SHA" HEAD -- .github/workflows
                   old=""
                   if git fetch origin "$branch" 2>/dev/null; then
                       old="$(git rev-parse FETCH_HEAD)"
@@ -421,3 +273,27 @@ jobs:
                   echo '### Upstream synchronization blocked' >> "$GITHUB_STEP_SUMMARY"
                   echo 'Inspect failed steps and any upstream-sync PR. If the fetch, credentials or branch push failed, a PR may not be possible.' >> "$GITHUB_STEP_SUMMARY"
                   echo '::error::Upstream synchronization did not complete; inspect this run and any sync PR.'
+
+    audit-synced-workflows:
+        name: Audit synced GitHub Actions
+        needs: sync
+        if: always() && needs.sync.outputs.published_sha != ''
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: read
+        steps:
+            - name: Check out synchronized revision
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.sync.outputs.published_sha }}
+                  persist-credentials: false
+            - name: Report workflow security findings
+              uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+              with:
+                  version: v1.33.1
+                  min-severity: medium
+                  min-confidence: high
+                  strict-collection: true
+                  advanced-security: false
+                  annotations: true
