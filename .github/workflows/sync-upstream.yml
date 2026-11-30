@@ -184,10 +184,10 @@ jobs:
                   windows = sys.platform == "win32"
                   asset, digest, executable = (
                       ("zizmor-x86_64-pc-windows-msvc.zip",
-                       "4de30371c8a3b483aecbcf0dec1fd6a2b6aae65051ca226b4f6527baac6a8c7a", "zizmor.exe")
+                       "f02ebeedf651da468b4de19d31f0609050af74e11be41dc46d82e355cf44f68b", "zizmor.exe")
                       if windows else
                       ("zizmor-x86_64-unknown-linux-gnu.tar.gz",
-                       "d185f726bdaf92df78273217dfdd24ebcd6b0ef48cf3ce776ff5762b6e138c99", "zizmor")
+                       "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43", "zizmor")
                   )
                   with tempfile.TemporaryDirectory(prefix="zizmor-sync-", dir=os.environ["RUNNER_TEMP"]) as tmp:
                       root = Path(tmp)
@@ -223,7 +223,7 @@ jobs:
                           workflows += bool(workflow)
                       if not workflows:
                           raise SystemExit("Candidate contains no workflow files")
-                      url = "https://github.com/zizmorcore/zizmor/releases/download/v1.31.1/" + asset
+                      url = "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/" + asset
                       with urllib.request.urlopen(url, timeout=120) as response:
                           archive = response.read(64 * 1024 * 1024 + 1)
                       if len(archive) > 64 * 1024 * 1024 or hashlib.sha256(archive).hexdigest() != digest:
