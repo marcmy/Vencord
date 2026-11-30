@@ -11,6 +11,10 @@ concurrency:
     group: sync-upstream
     cancel-in-progress: false
 
+env:
+    FORK_BRANCH: custom-plugins
+    REVIEW_BRANCH: sync/upstream-main
+
 jobs:
     sync-labels:
         name: Sync upstream labels
@@ -53,14 +57,36 @@ jobs:
                   ref: custom-plugins
                   fetch-depth: 0
                   # GITHUB_TOKEN cannot push upstream changes to .github/workflows
-                  token: ${{ secrets.SYNC_TOKEN || github.token }}
+                  token: ${{ secrets.SYNC_TOKEN }}
+
+            - name: Check for outstanding sync reviews
+              id: pending
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+              run: |
+                  set -euo pipefail
+                  if [[ -z "$GH_TOKEN" ]]; then
+                    echo "::error::SYNC_TOKEN is required for PR-triggered validation."
+                    exit 1
+                  fi
+                  for branch in "$REVIEW_BRANCH"; do
+                    number="$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$FORK_BRANCH" --head "$branch" --state open --json number --jq '.[0].number // empty')"
+                    if [[ -n "$number" ]]; then
+                      echo "Sync PR #$number already awaits review; leaving it untouched."
+                      echo "exists=true" >> "$GITHUB_OUTPUT"
+                      exit 0
+                    fi
+                  done
 
             - name: Fetch upstream
+              if: steps.pending.outputs.exists != 'true'
               run: |
                   git remote add upstream https://github.com/Vendicated/Vencord.git
                   git fetch --prune upstream main
 
             - name: Check for upstream changes
+              if: steps.pending.outputs.exists != 'true'
               id: upstream
               shell: bash
               run: |
@@ -76,7 +102,7 @@ jobs:
               id: existing
               if: steps.upstream.outputs.changed == 'true'
               env:
-                  GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+                  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
                   GH_REPO: ${{ github.repository }}
               run: |
                   pr="$(gh pr list --head upstream-sync --base custom-plugins --state open --json number --jq '.[0].number // empty')"
@@ -90,7 +116,7 @@ jobs:
                   git config user.name "github-actions[bot]"
                   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-                  if git merge --no-edit upstream/main; then
+                  if git merge --no-ff --no-edit upstream/main; then
                       echo "ready=true" >> "$GITHUB_OUTPUT"
                       exit 0
                   fi
@@ -153,6 +179,19 @@ jobs:
                   if ! git diff --cached --quiet -- .github/pull_request_template.md; then
                       git commit -m "chore(sync): preserve fork pull request template" -- .github/pull_request_template.md
                   fi
+
+            - name: Preserve fork workflow tree
+              if: steps.merge.outputs.ready == 'true'
+              shell: bash
+              env:
+                  BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
+              run: |
+                  set -euo pipefail
+                  git restore --source="$BASE_SHA" --staged --worktree -- .github/workflows
+                  if ! git diff --cached --quiet -- .github/workflows; then
+                      git commit -m "chore(sync): preserve fork workflow tree"
+                  fi
+                  git diff --quiet "$BASE_SHA" HEAD -- .github/workflows
 
             - name: Audit exact candidate before sync
               id: security-audit
@@ -254,67 +293,53 @@ jobs:
                   print("Security audit passed for " + candidate)
                   PY
 
-            - name: Set up pnpm
-              if: steps.merge.outputs.ready == 'true'
-              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-            - name: Use Node.js 24
-              if: steps.merge.outputs.ready == 'true'
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-              with:
-                  node-version: 24
-                  cache: "pnpm"
-
-            - name: Install dependencies
-              if: steps.merge.outputs.ready == 'true'
-              run: pnpm install --frozen-lockfile
-
-            - name: Validate merged branch
-              if: steps.merge.outputs.ready == 'true'
-              run: |
-                  pnpm buildStandalone
-                  pnpm test:ts
-                  pnpm lint
-                  pnpm fmt:check
-                  pnpm buildWeb
-                  pnpm generatePluginJson
-
-            - name: Guard customized plugins against upstream deletion
-              if: steps.merge.outputs.ready == 'true'
-              shell: bash
-              env:
-                  BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
-              run: |
-                  set -euo pipefail
-                  for file in src/plugins/splitLargeMessages/index.ts src/plugins/showHiddenChannels/index.tsx; do
-                      test -f "$file" || { echo "::error::Missing fork-critical plugin: $file"; exit 1; }
-                  done
-                  deleted="$(git diff --name-only --diff-filter=D "$BASE_SHA" HEAD -- src/plugins/splitLargeMessages src/plugins/showHiddenChannels)"
-                  if [[ -n "$deleted" ]]; then
-                      echo "::error::Upstream sync removed customized plugin files:"
-                      printf '%s\n' "$deleted"
-                      exit 1
-                  fi
-
-            - name: Push sync
+            - name: Open audited sync pull request
               if: steps.merge.outputs.ready == 'true' && steps.existing.outputs.number == ''
+              id: publish
               shell: bash
               env:
+                  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+                  BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
                   AUDITED_SHA: ${{ steps.security-audit.outputs.sha }}
               run: |
                   set -euo pipefail
-                  [[ "$AUDITED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Missing or invalid audited SHA."; exit 1; }
-                  [[ "$(git rev-parse HEAD)" == "$AUDITED_SHA" ]] || { echo "::error::Candidate changed after security audit."; exit 1; }
-                  git push origin "$AUDITED_SHA:refs/heads/custom-plugins"
+                  # Publish only the audited commit; never rewrite a pending review.
+                  [[ "$AUDITED_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+                  [[ "$(git rev-parse HEAD)" == "$AUDITED_SHA" ]]
+                  git merge-base --is-ancestor "$BASE_SHA" "$AUDITED_SHA"
+                  remote_base="$(git ls-remote --exit-code origin "refs/heads/$FORK_BRANCH" | cut -f1)"
+                  if [[ "$remote_base" != "$BASE_SHA" ]]; then
+                    echo "::error::Fork branch advanced during synchronization; retry from the new base."
+                    exit 1
+                  fi
+                  for branch in "$REVIEW_BRANCH" upstream-sync; do
+                    number="$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$FORK_BRANCH" --head "$branch" --state open --json number --jq '.[0].number // empty')"
+                    if [[ -n "$number" ]]; then
+                      echo "::error::A sync review opened while preparing this candidate."
+                      exit 1
+                    fi
+                  done
+                  remote_review="$(git ls-remote origin "refs/heads/$REVIEW_BRANCH" | cut -f1)"
+                  if [[ -n "$remote_review" && "$remote_review" != "$AUDITED_SHA" ]]; then
+                    echo "::error::Existing sync review branch differs; inspect before retrying."
+                    exit 1
+                  fi
+                  git push origin "$AUDITED_SHA:refs/heads/$REVIEW_BRANCH"
+                  gh pr create --repo "$GITHUB_REPOSITORY" --base "$FORK_BRANCH" --head "$REVIEW_BRANCH" \
+                    --title "Sync upstream main" \
+                    --body "Audited upstream merge candidate. Wait for applicable CI, then use Create a merge commit (not squash or rebase) to retain upstream ancestry."
+                  published="$(gh pr view "$REVIEW_BRANCH" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)"
+                  [[ "$published" == "$AUDITED_SHA" ]]
 
             - name: Open or update blocked sync pull request
-              if: ${{ !cancelled() && steps.security-audit.outcome != 'failure' && steps.upstream.outputs.changed == 'true' && (failure() || steps.merge.outputs.ready == 'false' || steps.existing.outputs.number != '') }}
+              if: ${{ !cancelled() && steps.pending.outputs.exists != 'true' && steps.security-audit.outcome != 'failure' && steps.publish.outcome != 'failure' && steps.upstream.outputs.changed == 'true' && (failure() || steps.merge.outputs.ready == 'false' || steps.existing.outputs.number != '') }}
               shell: bash
               env:
-                  GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+                  GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
                   # Otherwise gh targets the "upstream" remote (Vendicated/Vencord)
                   GH_REPO: ${{ github.repository }}
                   MERGE_READY: ${{ steps.merge.outputs.ready }}
+                  BASE_SHA: ${{ steps.upstream.outputs.base_sha }}
                   SYNC_FAILED: ${{ job.status == 'failure' }}
                   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
               run: |
@@ -328,6 +353,13 @@ jobs:
                       git merge --abort 2>/dev/null || true
                       git checkout --detach upstream/main
                   fi
+                  # Preserve trusted CI even on the conflict-review branch.
+                  [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+                  git restore --source="$BASE_SHA" --staged --worktree -- .github/workflows
+                  if ! git diff --cached --quiet -- .github/workflows; then
+                      git commit -m "chore(sync): preserve fork workflow tree"
+                  fi
+                  git diff --quiet "$BASE_SHA" HEAD -- .github/workflows
                   old=""
                   if git fetch origin "$branch" 2>/dev/null; then
                       old="$(git rev-parse FETCH_HEAD)"
