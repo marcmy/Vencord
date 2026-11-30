@@ -174,10 +174,10 @@ jobs:
                 import tempfile
                 import urllib.request
                 import zipfile
-                
+
                 def git(*args):
                     return subprocess.check_output(["git", *args])
-                
+
                 candidate = git("rev-parse", "HEAD").decode("ascii").strip()
                 if not re.fullmatch(r"[0-9a-f]{40}", candidate):
                     raise SystemExit("Expected an exact commit SHA")
