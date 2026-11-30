@@ -5,9 +5,7 @@ on:
         - cron: "17 2,5,8,11,14,17,20,23 * * *"
     workflow_dispatch:
 
-permissions:
-    contents: write
-    pull-requests: write
+permissions: {}
 
 concurrency:
     group: sync-upstream
@@ -41,6 +39,9 @@ jobs:
                   fi
 
     sync:
+        permissions:
+            contents: write
+            pull-requests: write
         if: github.repository == 'marcmy/Vencord'
         runs-on: ubuntu-latest
         environment: upstream-sync
