@@ -81,6 +81,7 @@ const mediaSizes = [16, 32, 48, 56, 64, 96, 128, 160, 256, 512, 1024];
 
 const DEFAULT_EMOJI_SIZE = 48;
 const DEFAULT_STICKER_SIZE = 160;
+const MAX_JUMBO_EMOJIS = 27;
 
 const settings = definePluginSettings({
     enableEmojiBypass: {
@@ -167,7 +168,8 @@ function transformLink(node: any) {
         return node;
     }
 
-    const target: string = node.target ?? node.attachmentUrl ?? node.value.url;
+    const target = node.target ?? node.attachmentUrl ?? node.value?.url;
+    if (typeof target !== "string") return node;
     if (settings.store.transformStickers && isStickerLink(target)) {
         return [];
     }
@@ -583,19 +585,72 @@ export default definePlugin({
 
     transformAst(ast: any[]) {
         try {
-            if (!settings.store.transformCompoundSentence && ast.length > 1) {
-                return ast;
-            }
-            return ast.flatMap(node => {
-                if (node.type !== "paragraph" || !Array.isArray(node.value)) {
-                    return transformLink(node);
+            const nodes = ast.flatMap(node =>
+                node?.type === "paragraph" && Array.isArray(node.value) ? node.value : [node]
+            );
+            let hasFakeNitroEmoji = false;
+            let emojiOnlyCount = 0;
+            let isEmojiOnly = nodes.length > 0;
+
+            for (const node of nodes) {
+                if (node?.type === "emoji" || node?.type === "customEmoji") {
+                    emojiOnlyCount++;
+                    continue;
                 }
 
-                if (!settings.store.transformCompoundSentence && node.value.length > 1) {
+                const target = node?.target ?? node?.attachmentUrl ?? node?.value?.url;
+                if (settings.store.transformEmojis
+                    && (node?.type === "link" || node?.type === "attachmentLink")
+                    && typeof target === "string"
+                    && fakeNitroEmojiRegex.test(target)) {
+                    hasFakeNitroEmoji = true;
+                    emojiOnlyCount++;
+                    continue;
+                }
+
+                if (node?.type === "text") {
+                    const text = node.content ?? node.text ?? node.value;
+                    if (typeof text === "string" && text.trim() === "") continue;
+                }
+
+                isEmojiOnly = false;
+                break;
+            }
+
+            const isEmojiOnlyWithFakeNitro = isEmojiOnly && hasFakeNitroEmoji;
+            const shouldJumbo = isEmojiOnlyWithFakeNitro && emojiOnlyCount <= MAX_JUMBO_EMOJIS;
+            if (!settings.store.transformCompoundSentence && ast.length > 1 && !isEmojiOnlyWithFakeNitro) {
+                return ast;
+            }
+
+            const transform = (node: any) => {
+                const result = transformLink(node);
+                if (Array.isArray(result)) return result;
+                if (result?.type !== "emoji" && result?.type !== "customEmoji") return result;
+                if (!shouldJumbo && !isEmojiOnlyWithFakeNitro && result === node) return result;
+
+                return {
+                    ...result,
+                    jumboable: shouldJumbo,
+                    ...(result.emoji && typeof result.emoji === "object"
+                        ? { emoji: { ...result.emoji, jumboable: shouldJumbo } }
+                        : {}),
+                    ...(result.value?.type === "custom" && result.value.value
+                        ? { value: { ...result.value, value: { ...result.value.value, jumboable: shouldJumbo } } }
+                        : {})
+                };
+            };
+
+            return ast.flatMap(node => {
+                if (node.type !== "paragraph" || !Array.isArray(node.value)) {
+                    return transform(node);
+                }
+
+                if (!settings.store.transformCompoundSentence && node.value.length > 1 && !isEmojiOnlyWithFakeNitro) {
                     return node;
                 }
 
-                const value = node.value.flatMap(transformLink);
+                const value = node.value.flatMap(transform);
                 return value.length ? { ...node, value } : [];
             });
         } catch (e) {
@@ -604,6 +659,7 @@ export default definePlugin({
 
         return ast;
     },
+
 
     patchFakeNitroStickers(stickers: Array<any>, message: Message) {
         const itemsToMaybePush: Array<string> = [];

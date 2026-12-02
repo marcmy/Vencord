@@ -1,0 +1,82 @@
+name: Supply-chain audit
+
+on:
+    workflow_dispatch:
+    pull_request:
+    push:
+        branches: [custom-plugins]
+    schedule:
+        - cron: "23 7 * * 1"
+
+permissions: {}
+
+jobs:
+    trivy:
+        name: Trivy dependency and filesystem scan
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        permissions:
+            contents: read
+            security-events: write
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - name: Scan repository with Trivy
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              with:
+                  version: latest
+                  scan-type: fs
+                  scan-ref: .
+                  format: sarif
+                  output: trivy-results.sarif
+                  severity: HIGH,CRITICAL
+                  ignore-unfixed: true
+                  exit-code: "0"
+            - name: Upload findings to GitHub Security
+              if: success() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+              with:
+                  sarif_file: trivy-results.sarif
+
+    zizmor-pr:
+        name: Audit GitHub Actions
+        if: github.event_name == 'pull_request'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: read
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - name: Annotate workflow security findings
+              uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+              with:
+                  version: v1.31.1
+                  min-severity: medium
+                  min-confidence: high
+                  advanced-security: false
+                  annotations: true
+
+    zizmor:
+        name: Publish GitHub Actions security findings
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: read
+            security-events: write
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - name: Upload zizmor findings to GitHub Security
+              uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+              with:
+                  version: v1.31.1
+                  min-severity: medium
+                  min-confidence: high
