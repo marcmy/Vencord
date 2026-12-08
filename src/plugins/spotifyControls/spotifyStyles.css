@@ -171,7 +171,7 @@
     /* these importants are necessary, it applies a width and height through inline styles */
     height: 16px !important;
     width: 16px !important;
-    margin-top: calc(17px/-2 + var(--bar-offset)/2);
+    margin-top: calc(17px / -2 + var(--bar-offset) / 2);
     margin-left: -0.5px;
     background-color: var(--interactive-icon-active);
     border-color: var(--interactive-icon-default);
