@@ -226,8 +226,9 @@ function formatReplyContext(message: any, channelId: string, messagesById: Map<s
     const author = getAuthorName(target);
     const timestamp = settings.store.includeTimestamps ? ` — ${getTimestamp(target)}` : "";
     const body = formatMessageBody(target, referenceChannelId) || "[No text content]";
-    const quote = body.split("\n").map(line => `> ${line}`).join("\n");
-    return `↳ Replying to ${author}${timestamp}:\n${quote}`;
+    const quote = body.split(/\r\n?|\n/).map(line => `> ${line}`).join("\n");
+    // Together with the transcript's line separator, this blank line ends the Markdown quote.
+    return `↳ Replying to ${author}${timestamp}:\n${quote}\n`;
 }
 
 function formatCompactMessage(message: any, channelId: string, messagesById: Map<string, any>) {
@@ -245,7 +246,7 @@ function formatCompactMessage(message: any, channelId: string, messagesById: Map
 function formatConversation(messages: any[], channelId: string) {
     const messagesById = new Map(messages.map(message => [message.id, message]));
     if (MessageDisplayCompact.getSetting()) {
-        return messages.map(message => formatCompactMessage(message, channelId, messagesById)).join("\n");
+        return messages.map(message => formatCompactMessage(message, channelId, messagesById)).join("\n").trimEnd();
     }
 
     const lines: string[] = [];
@@ -275,7 +276,7 @@ function formatConversation(messages: any[], channelId: string) {
         previousWasReply = Boolean(reply);
     }
 
-    return lines.join("\n");
+    return lines.join("\n").trimEnd();
 }
 
 function sortMessages(messages: any[]) {
