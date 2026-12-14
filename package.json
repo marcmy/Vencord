@@ -48,7 +48,7 @@
         "virtual-merge": "^1.0.1"
     },
     "devDependencies": {
-        "@stylistic/eslint-plugin": "^6.0.1",
+        "@stylistic/eslint-plugin": "^6.1.0",
         "@types/chrome": "^0.3.9",
         "@types/lodash": "^4.17.28",
         "@types/node": "^26.6.11",
