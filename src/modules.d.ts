@@ -17,7 +17,6 @@
 */
 
 declare module "~plugins" {
-    import { PluginTarget } from "@utils/pluginTargets";
     const plugins: Record<string, import("./utils/types").Plugin>;
 
     export default plugins;
@@ -25,7 +24,7 @@ declare module "~plugins" {
         folderName: string;
         userPlugin: boolean;
     }>;
-    export const ExcludedPlugins: Record<string, PluginTarget>;
+    export const ExcludedPlugins: Record<string, import("@utils/pluginTargets").PluginTarget>;
 }
 
 declare module "~git-hash" {
