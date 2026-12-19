@@ -2,6 +2,12 @@ name: test
 on:
     workflow_dispatch:
     push:
+        branches:
+            - custom-plugins
+            - main
+            - dev
+        tags:
+            - "**"
     pull_request:
         branches:
             - custom-plugins
@@ -36,5 +42,5 @@ jobs:
               run: pnpm test
 
             - name: Build the web extension on the fork branch
-              if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_name == 'custom-plugins'
+              if: github.ref_name == 'custom-plugins' || github.base_ref == 'custom-plugins'
               run: pnpm buildWeb
