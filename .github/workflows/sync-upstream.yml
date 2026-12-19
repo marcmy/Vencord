@@ -40,6 +40,7 @@ jobs:
 
     sync:
         permissions:
+            actions: write
             contents: write
             pull-requests: write
         if: github.repository == 'marcmy/Vencord'
@@ -273,6 +274,34 @@ jobs:
                   echo '### Upstream synchronization blocked' >> "$GITHUB_STEP_SUMMARY"
                   echo 'Inspect failed steps and any upstream-sync PR. If the fetch, credentials or branch push failed, a PR may not be possible.' >> "$GITHUB_STEP_SUMMARY"
                   echo '::error::Upstream synchronization did not complete; inspect this run and any sync PR.'
+
+            - name: Dispatch checks for default-token sync
+              if: steps.publish.outputs.published_sha != ''
+              uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+              env:
+                SYNC_TOKEN_PRESENT: ${{ secrets.SYNC_TOKEN != '' }}
+              with:
+                github-token: ${{ github.token }}
+                script: |
+                  // A dedicated PAT already emits normal push events. Only compensate for
+                  // GITHUB_TOKEN's suppressed push workflows when the fallback was used.
+                  if (process.env.SYNC_TOKEN_PRESENT === 'true') {
+                    core.info('Dedicated sync credential used; normal push triggers apply.');
+                    return;
+                  }
+                  const workflows = ['test.yml', 'supply-chain-audit.yml'];
+                  const results = await Promise.allSettled(workflows.map(workflow_id =>
+                    github.rest.actions.createWorkflowDispatch({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      ref: 'custom-plugins',
+                      workflow_id
+                    })
+                  ));
+                  const failed = results.flatMap((result, index) =>
+                    result.status === 'rejected' ? [`${workflows[index]}: ${result.reason}`] : []
+                  );
+                  if (failed.length) core.setFailed(failed.join('; '));
 
     audit-synced-workflows:
         name: Audit synced GitHub Actions
