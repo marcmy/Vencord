@@ -23,7 +23,7 @@ jobs:
             actions: write
         steps:
             - name: Check for upstream commits that arrived during PR review
-                env:
-                    GH_TOKEN: ${{ github.token }}
-                    GH_REPO: ${{ github.repository }}
-                run: gh workflow run sync-upstream.yml --repo "$GH_REPO" --ref custom-plugins
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: gh workflow run sync-upstream.yml --repo "$GH_REPO" --ref custom-plugins
