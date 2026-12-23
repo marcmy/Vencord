@@ -213,14 +213,66 @@ jobs:
                       git merge --abort 2>/dev/null || true
                       git checkout --detach upstream/main
                   fi
+                  upstream="$upstream_sha"
+                  tmp="$(mktemp -d)"
+                  trap 'git worktree remove --force "$tmp/refresh" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+                  # A reviewed PR may contain maintainer resolutions or generated lockfile commits.
+                  # Never replace those commits: merge the new upstream tip into a detached worktree
+                  # and publish only a clean, history-preserving update.
+                  refresh_reviewed_pr() {
+                      local old="$1" pr="$2" branch="$3" refresh marker previous path
+                      shift 3
+                      if git merge-base --is-ancestor "$upstream" "$old"; then
+                          echo "Existing PR #$pr already contains $upstream."
+                          return 0
+                      fi
+                      refresh="$tmp/refresh"
+                      git worktree add -q --detach "$refresh" "$old"
+                      if ! git -C "$refresh" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" merge --no-edit --no-commit --no-ff "$upstream"; then
+                          git -C "$refresh" rev-parse --verify -q MERGE_HEAD >/dev/null || return 1
+                      fi
+                      # Preserve the reviewed branch's exact fork-owned paths, not upstream CI.
+                      for path in "$@"; do
+                          git -C "$refresh" rm -r -q -f --ignore-unmatch -- "$path"
+                          if git cat-file -e "$old:$path" 2>/dev/null; then
+                              git -C "$refresh" checkout "$old" -- "$path"
+                          fi
+                      done
+                      if [[ -n "$(git -C "$refresh" diff --name-only --diff-filter=U)" ]]; then
+                          git -C "$refresh" merge --abort
+                          marker="Upstream $upstream could not be merged into the reviewed PR without new conflicts."
+                          previous="$(gh pr view "$pr" --repo "$GH_REPO" --json comments --jq '.comments[].body')"
+                          if [[ "$previous" != *"$marker"* ]]; then
+                              gh pr comment "$pr" --repo "$GH_REPO" --body "$marker Existing resolutions were preserved; the sync workflow checks again after this PR merges."
+                          fi
+                          echo "::notice::$marker"
+                          return 0
+                      fi
+                      git -C "$refresh" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Merge newer upstream $upstream into reviewed sync PR"
+                      git -c http.https://github.com/.extraheader= -c credential.helper= \
+                          -c 'credential.helper=!gh auth git-credential' push origin "$(git -C "$refresh" rev-parse HEAD):refs/heads/$branch"
+                      gh pr comment "$pr" --repo "$GH_REPO" --body "Synced newer upstream $upstream into this PR without replacing existing resolution commits. Please review the updated diff and checks."
+                  }
                   old=""
-                  if git fetch origin "$branch" 2>/dev/null; then
+                  remote="$(git ls-remote --heads origin "refs/heads/$branch")"
+                  if [[ -n "$remote" ]]; then
+                      git fetch origin "refs/heads/$branch"
                       old="$(git rev-parse FETCH_HEAD)"
-                      # Only replace the branch while it holds nothing but bot commits
-                      authors="$(git log --format=%an FETCH_HEAD --not upstream/main origin/custom-plugins | sort -u)"
-                      if [[ -n "$pr" && -n "$authors" && "$authors" != "github-actions[bot]" ]]; then
-                          echo "::notice::$branch has resolution commits; leaving it untouched until the PR is merged."
-                          echo "Existing sync PR #$pr has manual commits; preserved. See $RUN_URL." >> "$GITHUB_STEP_SUMMARY"
+                      reviewed=false
+                      while IFS=$'\t' read -r email subject; do
+                          [[ -z "$email" ]] && continue
+                          if [[ "$email" != "41898282+github-actions[bot]@users.noreply.github.com" ]]; then
+                              reviewed=true
+                          elif [[ "$subject" != "chore(sync): keep custom-plugins versions of non-editable conflicts" && "$subject" != "chore(sync): preserve fork pull request template" && "$subject" != "chore(sync): preserve fork workflows" && "$subject" != "Merge remote-tracking branch 'upstream/main' into custom-plugins" ]]; then
+                              reviewed=true
+                          fi
+                      done < <(git log --format='%ae%x09%s' "$old" --not upstream/main origin/custom-plugins)
+                      if [[ -n "$pr" && "$reviewed" == true ]]; then
+                          refresh_reviewed_pr "$old" "$pr" "$branch" .github/workflows .github/pull_request_template.md
+                          exit 0
+                      fi
+                      if [[ -n "$pr" && "$(git rev-parse "$old^{tree}")" == "$(git rev-parse 'HEAD^{tree}')" ]] && git merge-base --is-ancestor "$upstream" "$old"; then
+                          echo "$branch is already up to date."
                           exit 0
                       fi
                   fi
