@@ -11,8 +11,6 @@ overrides:
     "brace-expansion@>=4.0.0 <5.0.12": 5.0.12
     "dompurify@<3.4.16": 3.4.16
     "fast-uri@>=3.0.0 <3.1.9": 3.1.9
-    # Preserve the path-alias plugin's match/list API without snapdragon's vulnerable decoder.
-    "eslint-plugin-path-alias>nanomatch": npm:micromatch@4.0.8
     "js-yaml@>=4.0.0 <4.3.2": 4.3.2
     "minimatch@<3.1.4": 3.1.4
     "minimatch@>=7.0.0 <11.0.10": 11.0.10
@@ -20,15 +18,12 @@ overrides:
     "postcss-selector-parser@<7.1.6": 7.1.6
     "source-map-js@<1.2.2": 1.2.2
     "html-minifier-terser>terser@>=5.0.0 <5.51.3": 5.51.3
-patchedDependencies:
-    eslint-plugin-path-alias@2.1.0: patches/eslint-plugin-path-alias@2.1.0.patch
 peerDependencyRules:
     ignoreMissing:
         - eslint-plugin-import
         - eslint
     allowedVersions:
         "eslint-plugin-import@2.31.0>eslint": "10"
-        "eslint-plugin-path-alias@2.1.0>eslint": "10"
         "eslint-plugin-react@7.37.5>eslint": "10"
         "@vencord/discord-types@1.0.2>@types/react": "18.3.1"
 allowedDeprecatedVersions:
