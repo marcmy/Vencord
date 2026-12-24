@@ -154,7 +154,7 @@ async function buildExtension(target, archive, files) {
 
     console.info("Unpacked Extension written to dist/" + target);
 
-    await writeFile(join("dist", archive), zipSync(entries));
+    await writeFile(join("dist", archive), zipSync(entries, { level: 9 }));
     console.info("Packed Extension written to dist/" + archive);
 }
 
