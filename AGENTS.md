@@ -26,5 +26,6 @@ Follow these deeper instructions when applicable:
 
 AI contributions require a human in the loop who reviews and understands all changes before they are submitted.
 
-- Never create an issue or PR yourself. The user must always submit contributions themselves, with you only providing assistance or guidance.
+- On this fork (`marcmy/Vencord`), create issues and PRs, and merge PRs, when the user asks. Always target the fork explicitly, e.g. `gh pr create --repo marcmy/Vencord --base custom-plugins`.
+- Never create an issue or PR on upstream (`Vendicated/Vencord`). The user must always submit those themselves, with you only providing assistance or guidance.
 - Commits must include an `Assisted-by: Model` trailer in the commit message that states the specific model used. Never add `Co-authored-by:`.
