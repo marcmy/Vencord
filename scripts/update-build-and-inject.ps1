@@ -132,6 +132,30 @@ function Test-OpenAsarInstalled {
     return $false
 }
 
+# Closes Discord and returns the executable to start again, or $null if it wasn't running.
+function Stop-Discord {
+    param([string]$Branch)
+
+    $resources = Get-DiscordResourcesPath $Branch
+    if (-not $resources) {
+        return $null
+    }
+
+    $appDir = Split-Path $resources
+    $discordDir = Split-Path $appDir
+    $running = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$discordDir\", "OrdinalIgnoreCase") })
+    if ($running.Count -eq 0) {
+        return $null
+    }
+
+    Write-Host "Closing Discord..."
+    # Child processes may already be gone once the main process stops.
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    $running | Wait-Process -Timeout 10
+
+    return Join-Path $appDir "$(Split-Path $discordDir -Leaf).exe"
+}
+
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 Push-Location $repoRoot
 
@@ -178,15 +202,25 @@ try {
     # Only publish the revision after dependency installation, optional full verification, and the build succeed.
     Invoke-NativeStep "Publishing the verified source revision..." "git" @("push", $Remote, "HEAD:$GitBranch")
 
-    $injectArgs = @("inject", "-branch", $DiscordBranch)
+    # The installer restarts any Discord it had to close, and that Discord inherits the installer's VENCORD_USER_DATA_DIR,
+    # so Vencord would load its settings from this repo instead of %APPDATA%\Vencord. Restart Discord ourselves instead.
+    $discordExe = Stop-Discord $DiscordBranch
+    try {
+        $injectArgs = @("inject", "-branch", $DiscordBranch)
 
-    Invoke-NativeStep "Injecting into Discord $DiscordBranch..." "pnpm" $injectArgs
+        Invoke-NativeStep "Injecting into Discord $DiscordBranch..." "pnpm" $injectArgs
 
-    if (-not $SkipOpenAsar) {
-        if (Test-OpenAsarInstalled $DiscordBranch) {
-            Write-Host "OpenAsar already installed."
-        } else {
-            Invoke-NativeStep "Installing OpenAsar into Discord $DiscordBranch..." "node" @("scripts/runInstaller.mjs", "--", "-branch", $DiscordBranch, "-install-openasar")
+        if (-not $SkipOpenAsar) {
+            if (Test-OpenAsarInstalled $DiscordBranch) {
+                Write-Host "OpenAsar already installed."
+            } else {
+                Invoke-NativeStep "Installing OpenAsar into Discord $DiscordBranch..." "node" @("scripts/runInstaller.mjs", "--", "-branch", $DiscordBranch, "-install-openasar")
+            }
+        }
+    } finally {
+        if ($discordExe) {
+            Write-Host "Starting Discord..."
+            Start-Process explorer.exe -ArgumentList "`"$discordExe`""
         }
     }
 
