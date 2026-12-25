@@ -98,8 +98,14 @@ jobs:
                       exit 0
                   fi
 
+                  # This fork removed AGENTS.md, so every upstream edit to it conflicts. Keep it deleted.
+                  git rm -q -f --ignore-unmatch -- AGENTS.md
+
                   mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
-                  if [[ ${#conflicts[@]} -eq 1 && "${conflicts[0]}" == ".github/pull_request_template.md" ]]; then
+                  if [[ ${#conflicts[@]} -eq 0 ]]; then
+                      git commit --no-edit
+                      echo "ready=true" >> "$GITHUB_OUTPUT"
+                  elif [[ ${#conflicts[@]} -eq 1 && "${conflicts[0]}" == ".github/pull_request_template.md" ]]; then
                       echo "Resolving fork-specific PR template conflict with custom-plugins version."
                       git checkout --ours -- .github/pull_request_template.md
                       git add .github/pull_request_template.md
@@ -125,6 +131,7 @@ jobs:
                           base="$(git rev-parse HEAD)"
                           git merge --abort
                           git checkout -q --detach upstream/main
+                          git rm -q --ignore-unmatch -- AGENTS.md
                           for file in .github/pull_request_template.md pnpm-lock.yaml $(cat "$RUNNER_TEMP/deleted.txt"); do
                               printf '%s\n' "${conflicts[@]}" | grep -qxF "$file" || continue
                               if git cat-file -e "$base:$file" 2>/dev/null; then
@@ -268,7 +275,7 @@ jobs:
                           fi
                       done < <(git log --format='%ae%x09%s' "$old" --not upstream/main origin/custom-plugins)
                       if [[ -n "$pr" && "$reviewed" == true ]]; then
-                          refresh_reviewed_pr "$old" "$pr" "$branch" .github/workflows .github/pull_request_template.md
+                          refresh_reviewed_pr "$old" "$pr" "$branch" .github/workflows .github/pull_request_template.md AGENTS.md
                           exit 0
                       fi
                       if [[ -n "$pr" && "$(git rev-parse "$old^{tree}")" == "$(git rev-parse 'HEAD^{tree}')" ]] && git merge-base --is-ancestor "$upstream" "$old"; then

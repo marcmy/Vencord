@@ -54,6 +54,17 @@ function Invoke-UpstreamMerge {
         throw "git merge failed with exit code $mergeExitCode, and conflicted files could not be determined."
     }
 
+    # This fork removed AGENTS.md, so every upstream edit to it conflicts. Keep it deleted.
+    if ($conflictedFiles -contains "AGENTS.md") {
+        Invoke-NativeStep "Keeping AGENTS.md deleted..." "git" @("rm", "-q", "-f", "--", "AGENTS.md")
+        $conflictedFiles = @($conflictedFiles | Where-Object { $_ -ne "AGENTS.md" })
+
+        if ($conflictedFiles.Count -eq 0) {
+            Invoke-NativeStep "Committing the upstream merge..." "git" @("commit", "--no-edit")
+            return
+        }
+    }
+
     if ($conflictedFiles.Count -gt 0) {
         Write-Host ""
         Write-Host "Upstream merge stopped because conflicts need to be resolved." -ForegroundColor Yellow
