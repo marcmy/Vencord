@@ -10,7 +10,7 @@ import { Paragraph } from "@components/Paragraph";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 import { filters, findAll, findByPropsLazy, moduleListeners } from "@webpack";
-import { ChannelStore, DraftStore, DraftType, EmojiStore, FluxDispatcher, MessageActions, Modal, openModal, React, SelectedChannelStore, UploadAttachmentStore, UploadHandler, UploadManager, useState } from "@webpack/common";
+import { ChannelStore, DraftStore, DraftType, EmojiStore, FluxDispatcher, MessageActions, Modal, openModal, React, SelectedChannelStore, UploadAttachmentStore, UploadManager, useState } from "@webpack/common";
 
 const MAX_MESSAGE_LENGTH = 2000;
 const LEADING_GUARD = "\u200b";
@@ -582,10 +582,8 @@ export default definePlugin({
         }
 
         const uploadTargets = new Set<Record<string, any>>();
-        const uploadHandlerModule = safeGet(() => UploadHandler as any);
-        if (uploadHandlerModule && safeGet(() => typeof uploadHandlerModule.promptToUpload === "function")) {
-            uploadTargets.add(uploadHandlerModule);
-        }
+        // Don't touch UploadHandler.promptToUpload here: Discord lazy loads that module with the chat UI,
+        // so it can't be found yet and accessing it throws
         for (const mod of findAll(filters.byProps("promptToUpload"))) {
             if (mod && typeof mod === "object") uploadTargets.add(mod as any);
         }

@@ -18,8 +18,6 @@ const VISIBLE_BLANK_LINE_MARKER = "·";
 const AUTO_TEXT_FILENAME = "message.txt";
 const NATIVE_FILE_GRACE_MS = 5000;
 
-type PromptToUpload = (files: File[], channel: any, draftType: number) => any;
-
 type PasteLargeMessageModalProps = {
     modalProps: any;
     initialText: string;
@@ -34,7 +32,6 @@ type NativeFileState = {
 };
 
 let activePlugin: any = null;
-let nativePromptToUpload: PromptToUpload | null = null;
 const pasteModalChannels = new Set<string>();
 const nativeFileStates = new Map<string, NativeFileState>();
 
@@ -300,8 +297,6 @@ function openPasteChoice(channelId: string, rawText: string) {
                 activePlugin?.sendSplitFromDraft(channelId, editedText);
             },
             onPasteAsFile: (editedText: string) => {
-                if (!nativePromptToUpload) return;
-
                 const file = new File(
                     [normalizeLineEndings(editedText)],
                     AUTO_TEXT_FILENAME,
@@ -310,7 +305,7 @@ function openPasteChoice(channelId: string, rawText: string) {
 
                 markNativeFilePending(channelId);
                 try {
-                    nativePromptToUpload([file], channel, DraftType.ChannelMessage);
+                    UploadHandler.promptToUpload([file], channel, DraftType.ChannelMessage);
                 } catch (error) {
                     nativeFileStates.delete(channelId);
                     throw error;
@@ -380,13 +375,6 @@ export default definePlugin({
     start() {
         activePlugin = this;
 
-        // Capture Discord's original implementation before the inherited plugin
-        // wraps promptToUpload. This is the escape hatch for "Paste as File".
-        const promptToUpload = safeGet(() => UploadHandler?.promptToUpload);
-        nativePromptToUpload = typeof promptToUpload === "function"
-            ? promptToUpload.bind(UploadHandler)
-            : null;
-
         originalStart?.call(this);
 
         // The inherited handlers normally hijack Enter/click/submit whenever a
@@ -400,7 +388,6 @@ export default definePlugin({
     stop() {
         pasteModalChannels.clear();
         nativeFileStates.clear();
-        nativePromptToUpload = null;
 
         try {
             originalStop?.call(this);
