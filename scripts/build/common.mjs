@@ -25,7 +25,6 @@ import { exec, execSync } from "child_process";
 import esbuild, { build, context } from "esbuild";
 import { constants as FsConstants, readFileSync } from "fs";
 import { access, readdir, readFile } from "fs/promises";
-import { minify as minifyHtml } from "html-minifier-terser";
 import { builtinModules } from "module";
 import { join, relative, resolve } from "path";
 import { optimize as optimizeSvg } from "svgo";
@@ -283,17 +282,9 @@ export const fileUrlPlugin = {
                 if (!noTrim) content = content.trimEnd();
             } else {
                 if (path.endsWith(".html")) {
-                    content = await minifyHtml(await readFile(path, "utf-8"), {
-                        collapseWhitespace: true,
-                        removeComments: true,
-                        minifyCSS: true,
-                        minifyJS: true,
-                        removeEmptyAttributes: true,
-                        removeRedundantAttributes: true,
-                        removeScriptTypeAttributes: true,
-                        removeStyleLinkTypeAttributes: true,
-                        useShortDoctype: true
-                    });
+                    // Keep the historical ?minify import compatible for HTML,
+                    // but preserve static markup and embedded script/style bytes.
+                    content = await readFile(path, "utf-8");
                 } else if (path.endsWith(".svg")) {
                     content = optimizeSvg(await readFile(path, "utf-8"), {
                         datauri: base64 ? "base64" : void 0,
